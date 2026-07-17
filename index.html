@@ -1,0 +1,483 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>AR Endless Runner - Hand Tracking</title>
+    <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@500;700;900&family=Poppins:wght@400;600&display=swap" rel="stylesheet">
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+    
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #050510; font-family: 'Poppins', sans-serif; }
+        
+        /* วิดีโอใช้แสดงเป็นฉากหลัง AR (กลับซ้ายขวาให้เหมือนกระจก) */
+        #video-element {
+            position: absolute;
+            top: 0; left: 0;
+            width: 100vw; height: 100vh;
+            object-fit: cover;
+            z-index: -1;
+            transform: scaleX(-1);
+            opacity: 0.6; /* ปรับให้มืดลงนิดหน่อยเพื่อให้กราฟิก 3D โดดเด่น */
+        }
+        
+        #game-container { position: absolute; top: 0; left: 0; width: 100vw; height: 100vh; z-index: 1; }
+        
+        #ui-layer { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; z-index: 10; display: flex; flex-direction: column; justify-content: space-between; }
+        .hud-top { padding: 20px; display: flex; justify-content: space-between; color: white; font-weight: 600; }
+        .glass-panel { 
+            background: rgba(10, 15, 30, 0.7); 
+            backdrop-filter: blur(10px); 
+            -webkit-backdrop-filter: blur(10px);
+            padding: 12px 25px; 
+            border-radius: 12px; 
+            border: 1px solid rgba(0, 255, 136, 0.4);
+            box-shadow: 0 4px 15px rgba(0, 255, 136, 0.2);
+            display: flex; flex-direction: column; align-items: center;
+        }
+        
+        #overlay { position: absolute; top: 0; left: 0; width: 100%; height: 100%; background: radial-gradient(circle at center, rgba(15,20,40,0.85) 0%, rgba(5,5,15,0.95) 100%); display: flex; flex-direction: column; align-items: center; justify-content: center; z-index: 20; color: white; text-align: center; pointer-events: auto; backdrop-filter: blur(8px); }
+        h1 { font-family: 'Orbitron', sans-serif; color: #fff; margin-bottom: 10px; font-size: 4rem; text-shadow: 0 0 10px #00ff88, 0 0 20px #00ff88, 0 0 40px #00ff88; letter-spacing: 3px; animation: pulseGlow 2s infinite alternate; margin-top: 0;}
+        p { margin-bottom: 30px; max-width: 90%; line-height: 1.8; font-size: 1.1rem; background: rgba(0,0,0,0.5); padding: 25px; border-radius: 15px; border: 1px solid rgba(255,255,255,0.15); }
+        
+        .btn { 
+            font-family: 'Orbitron', sans-serif; padding: 15px 50px; font-size: 1.5rem; background: rgba(0,0,0,0.5);
+            color: #00ff88; border: 2px solid #00ff88; border-radius: 50px; cursor: pointer; font-weight: bold; 
+            letter-spacing: 2px; box-shadow: 0 0 15px rgba(0,255,136,0.4); transition: all 0.3s ease; 
+        }
+        .btn:hover { background: #00ff88; color: #000; box-shadow: 0 0 25px #00ff88; transform: scale(1.05); }
+        .btn:active { transform: scale(0.95); }
+        .btn:disabled { border-color: #555; color: #555; box-shadow: none; cursor: not-allowed; animation: pulse 1.5s infinite; }
+        
+        #hand-status { position: absolute; bottom: 30px; left: 50%; transform: translateX(-50%); background: rgba(255, 50, 50, 0.2); border: 1px solid rgba(255, 50, 50, 0.5); color: #ff5555; padding: 10px 25px; border-radius: 30px; font-size: 1rem; transition: all 0.3s; display: flex; align-items: center; gap: 10px; font-weight: 600; }
+        #hand-status::before { content: ''; display: inline-block; width: 12px; height: 12px; border-radius: 50%; background: #ff5555; box-shadow: 0 0 10px #ff5555; animation: blink 1s infinite; }
+        .hand-detected { background: rgba(0, 255, 136, 0.2) !important; border-color: #00ff88 !important; color: #00ff88 !important; }
+        .hand-detected::before { background: #00ff88 !important; box-shadow: 0 0 10px #00ff88 !important; animation: none !important; }
+
+        @keyframes pulseGlow { from { text-shadow: 0 0 10px #00ff88, 0 0 20px #00ff88; } to { text-shadow: 0 0 15px #00ff88, 0 0 30px #00ff88, 0 0 45px #00ff88; } }
+        @keyframes blink { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
+        @keyframes pulse { 0% { opacity: 0.6; } 50% { opacity: 1; } 100% { opacity: 0.6; } }
+        .highlight { color: #00b3ff; font-weight: bold; }
+    </style>
+</head>
+<body>
+
+    <video id="video-element" autoplay playsinline></video>
+    <div id="game-container"></div>
+
+    <div id="ui-layer">
+        <div class="hud-top">
+            <div class="glass-panel">
+                <span style="font-size: 0.8em; opacity: 0.8; letter-spacing: 1px;">SCORE</span>
+                <span id="score-val" style="font-size: 1.6em; font-family: 'Orbitron', sans-serif; color: #00b3ff; line-height: 1;">0</span>
+                <span id="dist-val" style="font-size: 0.8em; color: #aaa; margin-top: 5px;">0m</span>
+            </div>
+            <div class="glass-panel">
+                <span style="font-size: 0.8em; opacity: 0.8; letter-spacing: 1px;">COINS</span>
+                <span id="coin-val" style="font-size: 1.6em; font-family: 'Orbitron', sans-serif; color: #ffd700; line-height: 1;">0</span>
+            </div>
+        </div>
+        <div id="hand-status">CAMERA OFF / STARTING...</div>
+    </div>
+
+    <div id="overlay">
+        <h1 id="overlay-title">AR RUNNER</h1>
+        <p id="overlay-desc">
+            ใช้กล้องมือถือเป็นฉากหลังแบบ <span class="highlight">AR</span><br><br>
+            ✋ <b>ขยับมือซ้าย-ขวา</b> เพื่อเปลี่ยนเลน (จับเฉพาะมือกลางจอ)<br>
+            ☝️ <b>ยกมือขึ้นสูง</b> เพื่อกระโดด<br>
+            👇 <b>ลดมือลงต่ำ</b> เพื่อสไลด์<br>
+            <br>
+            <small style="color:#aaa;">(สามารถใช้ปุ่ม <b>ลูกศร</b> ควบคุมแทนได้)</small>
+        </p>
+        <button id="start-btn" class="btn" disabled>LOADING CAMERA...</button>
+    </div>
+
+    <script>
+        let isGameRunning = false;
+        let score = 0, distance = 0, coins = 0, gameSpeed = 0.5;
+        let objectSpawnTimer = 0;
+        let objects = [];
+        
+        let playerTargetX = 0;
+        let isJumping = false, isSliding = false;
+        let playerYVelocity = 0;
+        const jumpForce = 0.4;
+        const gravity = -0.02;
+
+        let smoothedHandX = 0.5;
+        let smoothedHandY = 0.5;
+        const handSmoothing = 0.3; // 0.3 ช่วยให้สมูทขึ้น ไม่กระตุก
+
+        const keys = {};
+        window.addEventListener('keydown', (e) => { keys[e.code] = true; });
+        window.addEventListener('keyup', (e) => { keys[e.code] = false; });
+
+        let audioCtx;
+        function initAudio() {
+            if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+            if (audioCtx.state === 'suspended') audioCtx.resume();
+        }
+
+        function playCoinSound() {
+            if (!audioCtx) return;
+            const osc = audioCtx.createOscillator();
+            const gain = audioCtx.createGain();
+            osc.type = 'sine';
+            osc.frequency.setValueAtTime(1200, audioCtx.currentTime);
+            osc.frequency.exponentialRampToValueAtTime(2000, audioCtx.currentTime + 0.1);
+            gain.gain.setValueAtTime(0.3, audioCtx.currentTime);
+            gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.1);
+            osc.connect(gain);
+            gain.connect(audioCtx.destination);
+            osc.start();
+            osc.stop(audioCtx.currentTime + 0.1);
+        }
+
+        function playGameOverSound() {
+            if (!audioCtx) return;
+            const osc = audioCtx.createOscillator();
+            const gain = audioCtx.createGain();
+            osc.type = 'sawtooth';
+            osc.frequency.setValueAtTime(300, audioCtx.currentTime);
+            osc.frequency.exponentialRampToValueAtTime(50, audioCtx.currentTime + 1);
+            gain.gain.setValueAtTime(0.3, audioCtx.currentTime);
+            gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 1);
+            osc.connect(gain);
+            gain.connect(audioCtx.destination);
+            osc.start();
+            osc.stop(audioCtx.currentTime + 1);
+        }
+
+        const container = document.getElementById('game-container');
+        const scene = new THREE.Scene();
+        // หมอกอวกาศ
+        scene.fog = new THREE.FogExp2(0x0a0515, 0.025);
+
+        const camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.1, 100);
+        camera.position.set(0, 3, 10);
+        camera.lookAt(0, 0, 0);
+
+        // Alpha: true ทำให้พื้นหลังโปร่งใส เห็นวิดีโอ AR
+        const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(window.devicePixelRatio);
+        container.appendChild(renderer.domElement);
+
+        const ambientLight = new THREE.AmbientLight(0x404060, 1.2);
+        scene.add(ambientLight);
+        
+        const directionalLight = new THREE.DirectionalLight(0xffffff, 0.6);
+        directionalLight.position.set(5, 10, 5);
+        scene.add(directionalLight);
+
+        // พื้นตารางนีออน
+        const gridHelper = new THREE.GridHelper(60, 60, 0xff007f, 0x00ffff);
+        gridHelper.position.y = 0;
+        gridHelper.material.opacity = 0.5;
+        gridHelper.material.transparent = true;
+        scene.add(gridHelper);
+
+        const player = new THREE.Group();
+        player.position.set(0, 1, 5);
+
+        const skinMat = new THREE.MeshPhongMaterial({ color: 0xffccaa });
+        const hairMat = new THREE.MeshPhongMaterial({ color: 0x221100 });
+        const eyeMat = new THREE.MeshBasicMaterial({ color: 0x111111 });
+        const shirtMat = new THREE.MeshPhongMaterial({ color: 0x00ff88 }); // เสื้อสีเขียวนีออน
+        const pantsMat = new THREE.MeshPhongMaterial({ color: 0x1a1a24 });
+
+        // หัว
+        const headGroup = new THREE.Group();
+        headGroup.position.y = 0.9;
+        const head = new THREE.Mesh(new THREE.SphereGeometry(0.3, 32, 32), skinMat);
+        headGroup.add(head);
+        const hair = new THREE.Mesh(new THREE.SphereGeometry(0.32, 32, 16, 0, Math.PI * 2, 0, Math.PI / 2), hairMat);
+        headGroup.add(hair);
+        const leftEye = new THREE.Mesh(new THREE.SphereGeometry(0.04, 16, 16), eyeMat);
+        leftEye.position.set(-0.1, 0.05, -0.28);
+        headGroup.add(leftEye);
+        const rightEye = new THREE.Mesh(new THREE.SphereGeometry(0.04, 16, 16), eyeMat);
+        rightEye.position.set(0.1, 0.05, -0.28);
+        headGroup.add(rightEye);
+        player.add(headGroup);
+
+        // ตัว
+        const body = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.25, 0.7, 16), shirtMat);
+        body.position.y = 0.25;
+        player.add(body);
+
+        // แขน
+        const armGeo = new THREE.CylinderGeometry(0.08, 0.08, 0.6, 16);
+        armGeo.translate(0, -0.25, 0); 
+        const leftArm = new THREE.Mesh(armGeo, skinMat);
+        leftArm.position.set(-0.4, 0.5, 0);
+        player.add(leftArm);
+        const rightArm = new THREE.Mesh(armGeo, skinMat);
+        rightArm.position.set(0.4, 0.5, 0);
+        player.add(rightArm);
+
+        // ขา
+        const legGeo = new THREE.CylinderGeometry(0.12, 0.1, 0.65, 16);
+        legGeo.translate(0, -0.3, 0);
+        const leftLeg = new THREE.Mesh(legGeo, pantsMat);
+        leftLeg.position.set(-0.15, -0.1, 0);
+        player.add(leftLeg);
+        const rightLeg = new THREE.Mesh(legGeo, pantsMat);
+        rightLeg.position.set(0.15, -0.1, 0);
+        player.add(rightLeg);
+
+        scene.add(player);
+        const playerBox = new THREE.Box3();
+        const objBox = new THREE.Box3();
+
+        function spawnObject() {
+            if(!isGameRunning) return;
+            const isCoin = Math.random() > 0.6;
+            let mesh;
+            const lanes = [-3, 0, 3];
+            const randomX = lanes[Math.floor(Math.random() * lanes.length)];
+
+            if (isCoin) {
+                const mat = new THREE.MeshStandardMaterial({ color: 0xffd700, emissive: 0x665500, metalness: 1.0, roughness: 0.1 });
+                mesh = new THREE.Mesh(new THREE.CylinderGeometry(0.5, 0.5, 0.1, 16), mat);
+                mesh.rotation.x = Math.PI / 2;
+                mesh.position.set(randomX, 1, -60);
+                mesh.userData = { type: 'coin' };
+                
+                const coinLight = new THREE.PointLight(0xffd700, 0.8, 3);
+                mesh.add(coinLight);
+            } else {
+                const obsType = Math.floor(Math.random() * 3);
+                const mat = new THREE.MeshStandardMaterial({ color: 0x111111, emissiveIntensity: 0.6, metalness: 0.8, roughness: 0.2 });
+                
+                if (obsType === 0) { // ต้องกระโดด (ขอบชมพู)
+                    mat.emissive.setHex(0xff0055);
+                    mesh = new THREE.Mesh(new THREE.BoxGeometry(2, 1.5, 1), mat);
+                    mesh.position.set(randomX, 0.75, -60);
+                } else if (obsType === 1) { // ต้องสไลด์ (ขอบเขียว)
+                    mat.emissive.setHex(0x00ff88); 
+                    mesh = new THREE.Mesh(new THREE.BoxGeometry(2, 0.5, 1), mat);
+                    mesh.position.set(randomX, 2.5, -60);
+                } else { // กำแพง (ขอบฟ้า)
+                    mat.emissive.setHex(0x00b3ff);
+                    mesh = new THREE.Mesh(new THREE.BoxGeometry(2, 4, 1), mat);
+                    mesh.position.set(randomX, 2, -60);
+                }
+                mesh.userData = { type: 'obstacle' };
+            }
+            scene.add(mesh);
+            objects.push(mesh);
+        }
+
+        const videoElement = document.getElementById('video-element');
+        const statusEl = document.getElementById('hand-status');
+        const startBtn = document.getElementById('start-btn');
+
+        const hands = new Hands({locateFile: (file) => {
+            return `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`;
+        }});
+
+        hands.setOptions({
+            maxNumHands: 1,
+            modelComplexity: 1,
+            minDetectionConfidence: 0.5,
+            minTrackingConfidence: 0.5
+        });
+
+        hands.onResults((results) => {
+            // เปิดปุ่มเริ่มเกมเมื่อกล้องและ AI โหลดเสร็จ
+            if (startBtn.disabled) {
+                startBtn.disabled = false;
+                startBtn.innerText = "START MISSION";
+                statusEl.innerText = "SYSTEM ONLINE - WAITING FOR HAND";
+            }
+
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                statusEl.innerText = "HAND DETECTED";
+                statusEl.classList.add('hand-detected');
+                
+                const hand = results.multiHandLandmarks[0];
+                const palmMarker = hand[9]; // จุดศูนย์กลางฝ่ามือ
+
+                // กลับซ้ายขวา (Mirror)
+                let rawX = 1.0 - palmMarker.x;
+                let rawY = palmMarker.y;
+
+                // อัปเดตตำแหน่ง X ซ้าย-ขวา แบบ Smooth และปรับ Active Zone ให้อยู่แค่ช่วงกลางจอ
+                let clampedX = Math.max(0.2, Math.min(0.8, rawX)); // สนใจเฉพาะช่วง 20% - 80% ของจอ
+                let mappedX = ((clampedX - 0.2) / 0.6) * 8 - 4; // แมปไปเป็น -4 ถึง +4 ในโลก 3D
+                
+                smoothedHandX = (smoothedHandX * handSmoothing) + (mappedX * (1 - handSmoothing));
+                
+                if (isGameRunning) {
+                    playerTargetX = smoothedHandX;
+                    
+                    // ตรวจจับการกระโดด/สไลด์ ด้วยแกน Y
+                    if (rawY < 0.3 && !isJumping && !isSliding) {
+                        isJumping = true;
+                        playerYVelocity = jumpForce;
+                    } else if (rawY > 0.7 && !isJumping && !isSliding) {
+                        isSliding = true;
+                        setTimeout(() => { if(isGameRunning) isSliding = false; }, 800);
+                    }
+                }
+            } else {
+                statusEl.innerText = "HAND LOST";
+                statusEl.classList.remove('hand-detected');
+            }
+        });
+
+        // เปิดกล้อง
+        const cameraFeed = new Camera(videoElement, {
+            onFrame: async () => {
+                await hands.send({image: videoElement});
+            },
+            width: 640,
+            height: 480
+        });
+        cameraFeed.start();
+
+        function animate() {
+            requestAnimationFrame(animate);
+
+            if (isGameRunning) {
+                // Keyboard Fallback
+                if (keys['ArrowLeft']) playerTargetX -= 0.3;
+                if (keys['ArrowRight']) playerTargetX += 0.3;
+                if (playerTargetX > 4) playerTargetX = 4;
+                if (playerTargetX < -4) playerTargetX = -4;
+
+                if ((keys['ArrowUp'] || keys['Space']) && !isJumping && !isSliding) {
+                    isJumping = true; playerYVelocity = jumpForce;
+                } else if (keys['ArrowDown'] && !isJumping && !isSliding) {
+                    isSliding = true;
+                    setTimeout(() => { if(isGameRunning) isSliding = false; }, 800);
+                }
+
+                // Animation & Movement
+                const time = Date.now() * 0.012;
+                const leanAngle = (player.position.x - playerTargetX) * 0.1;
+                player.rotation.z = leanAngle; 
+                player.rotation.y = Math.PI;   
+                headGroup.rotation.z = -leanAngle; // ให้หน้ามองตรงเสมอ
+
+                if (isJumping) {
+                    leftArm.rotation.x = -Math.PI + 0.5; rightArm.rotation.x = -Math.PI + 0.5;
+                    leftLeg.rotation.x = 0.5; rightLeg.rotation.x = -0.5;
+                } else if (isSliding) {
+                    leftArm.rotation.x = Math.PI / 2; rightArm.rotation.x = Math.PI / 2;
+                    leftLeg.rotation.x = -Math.PI / 2; rightLeg.rotation.x = -Math.PI / 2;
+                    player.position.y = 0.3; // ย่อตัวลง
+                } else {
+                    leftArm.rotation.x = Math.sin(time) * 0.8; rightArm.rotation.x = -Math.sin(time) * 0.8;
+                    leftLeg.rotation.x = -Math.sin(time) * 1.0; rightLeg.rotation.x = Math.sin(time) * 1.0;
+                }
+
+                player.position.x += (playerTargetX - player.position.x) * 0.15;
+                
+                if (isJumping) {
+                    player.position.y += playerYVelocity;
+                    playerYVelocity += gravity;
+                    if (player.position.y <= 1) { player.position.y = 1; isJumping = false; playerYVelocity = 0; }
+                } else if (!isSliding) {
+                    player.position.y = 1;
+                }
+
+                playerBox.setFromObject(player);
+                gridHelper.position.z += gameSpeed;
+                if (gridHelper.position.z > 10) gridHelper.position.z -= 10;
+
+                objectSpawnTimer++;
+                if (objectSpawnTimer > 60 / gameSpeed) { spawnObject(); objectSpawnTimer = 0; }
+
+                for (let i = objects.length - 1; i >= 0; i--) {
+                    let obj = objects[i];
+                    obj.position.z += gameSpeed;
+
+                    if (obj.userData.type === 'coin') obj.rotation.z += 0.05;
+
+                    // ย่อขนาด Hitbox เล็กน้อยเพื่อให้ไม่ชนง่ายเกินไป
+                    objBox.setFromObject(obj);
+                    objBox.expandByScalar(-0.2); 
+
+                    if (playerBox.intersectsBox(objBox)) {
+                        if (obj.userData.type === 'coin') {
+                            coins++; score += 50;
+                            scene.remove(obj); objects.splice(i, 1);
+                            playCoinSound();
+                            updateUI();
+                        } else if (obj.userData.type === 'obstacle') {
+                            gameOver();
+                        }
+                    } else if (obj.position.z > 15) {
+                        scene.remove(obj); objects.splice(i, 1);
+                    }
+                }
+
+                distance += gameSpeed * 0.1;
+                score += gameSpeed * 0.5;
+                gameSpeed += 0.0001; 
+                updateUI();
+            }
+            renderer.render(scene, camera);
+        }
+
+        const scoreVal = document.getElementById('score-val');
+        const distVal = document.getElementById('dist-val');
+        const coinVal = document.getElementById('coin-val');
+        const overlay = document.getElementById('overlay');
+        const overlayTitle = document.getElementById('overlay-title');
+
+        function updateUI() {
+            scoreVal.innerText = Math.floor(score);
+            distVal.innerText = `${Math.floor(distance)}m`;
+            coinVal.innerText = coins;
+        }
+
+        startBtn.addEventListener('click', () => {
+            initAudio();
+            overlay.style.display = 'none';
+            overlayTitle.style.color = "#fff";
+            overlayTitle.style.textShadow = "0 0 10px #00ff88, 0 0 20px #00ff88, 0 0 40px #00ff88";
+            resetGame();
+            isGameRunning = true;
+        });
+
+        function resetGame() {
+            score = 0; distance = 0; coins = 0; gameSpeed = 0.5;
+            player.position.set(0, 1, 5); playerTargetX = 0;
+            isJumping = false; isSliding = false;
+            objects.forEach(obj => scene.remove(obj));
+            objects = [];
+            updateUI();
+        }
+
+        function gameOver() {
+            isGameRunning = false;
+            playGameOverSound();
+            overlayTitle.innerText = "MISSION FAILED";
+            overlayTitle.style.color = "#ff3333";
+            overlayTitle.style.textShadow = "0 0 10px #ff3333, 0 0 20px #ff3333, 0 0 40px #ff3333";
+            document.getElementById('overlay-desc').innerHTML = `
+                <div style="font-size: 1.2em; margin-bottom: 5px;">DISTANCE: <span class="highlight">${Math.floor(distance)}m</span></div>
+                <div style="font-size: 1.2em; margin-bottom: 15px;">COINS: <span style="color:#ffd700;">${coins}</span></div>
+                <div style="font-size: 1.5em; margin-top: 15px; font-weight:bold; color: #fff;">TOTAL SCORE<br>
+                <span style="font-family:'Orbitron'; color:#00ff88; font-size:1.8em;">${Math.floor(score)}</span></div>
+            `;
+            startBtn.innerText = "RETRY";
+            overlay.style.display = 'flex';
+        }
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        animate();
+    </script>
+</body>
+</html>
